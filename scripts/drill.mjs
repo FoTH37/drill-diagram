@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync, mkdirSync, lstatSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { prepare, interactive, anchor } from './replay.mjs'
 
 const tones = { backend:'#2f9e6e', accent:'#2f6feb', store:'#d08a2e', hardware:'#8b5cf6', external:'#8892a4' }
 const marker = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="generator" content="drill-diagram">'
@@ -65,7 +66,7 @@ function readPages(dir) {
   return pages
 }
 
-function layout({nodes, edges = [], gapX = 96, gapY = 54}) {
+function layout({nodes, edges = [], gapX = 96, gapY = 54}, live = false) {
   const lane = 18
   const cols = [...new Set(nodes.map(n => n.col))].sort((a,b) => a-b)
   const rows = [...new Set(nodes.map(n => n.row))].sort((a,b) => a-b)
@@ -83,7 +84,7 @@ function layout({nodes, edges = [], gapX = 96, gapY = 54}) {
     const end = a.col > b.col ? 'right' : 'left'
     const first = columns[a.col + Number(start === 'right')]
     const last = columns[b.col + Number(end === 'right')]
-    const w = label ? [...label].length * 12 + 14 : 0
+    const w = label ? [...label].length * (live ? 15 : 12) + 14 : 0
     first[start] = Math.max(first[start],w)
     const x1 = first.lanes++, x2 = first === last ? x1 : last.lanes++
     const detour = first === last ? null : bands[Math.min(a.row,b.row)].lanes++
@@ -93,10 +94,15 @@ function layout({nodes, edges = [], gapX = 96, gapY = 54}) {
   })
   const list = [...cards.values()]
   const height = 90 + lane * Math.max(0,...paths.map(p => Math.max(p.out.slots.count,p.inlet.slots.count) - 4))
-  const width = Math.max(256,...list.map(n => Math.max(32 + 14 * [...n.sub].length, 94 + 17 * [...n.label].length)))
-  let x = 8, y = 10
+  const width = live
+    ? Math.max(224,...list.map(n => Math.max(80 + 14 * [...n.sub].length, 116 + 18 * [...n.label].length)))
+    : Math.max(256,...list.map(n => Math.max(32 + 14 * [...n.sub].length, 94 + 17 * [...n.label].length)))
+  const pad = live ? 32 : 8
+  const top = live ? 21 : 10
+  const extra = live ? Math.min(288,Math.max(0,(1150-2*pad-cols.length*width)/Math.max(1,cols.length-1))) : 0
+  let x = pad, y = top
   for (const [i,col] of columns.entries()) {
-    const space = Math.max(i ? gapX : 0, col.lanes ? col.left + col.right + 52 + lane * (col.lanes-1) : 0)
+    const space = Math.max(i ? Math.max(gapX,extra) : 0, col.lanes ? col.left + col.right + 52 + lane * (col.lanes-1) : 0)
     col.track = x + col.right + (space - col.left - col.right - lane * (col.lanes-1))/2
     col.x = x + space
     x = col.x + width
@@ -118,8 +124,12 @@ function layout({nodes, edges = [], gapX = 96, gapY = 54}) {
     p.d = `M${sx} ${sy} H${first.track+lane*x1}${mid} V${ty} H${tx}`
     p.x = sx + (start === 'right' ? 8 : -8 - p.w)
     p.y = sy
+    if (live) {
+      p.x = first === last && a.row === b.row && a !== b ? (sx+tx)/2 : p.x+p.w/2
+      p.y = a.col === b.col && a.row !== b.row ? (sy+ty)/2+4 : sy-13
+    }
   }
-  return {list,paths,width,height,totalX:x+8,totalY:bands.at(-1).y+height+10 + bands.at(-1).lanes*lane}
+  return {list,paths,width,height,totalX:x+pad,totalY:bands.at(-1).y+height+top + bands.at(-1).lanes*lane}
 }
 
 const style = `
@@ -154,7 +164,7 @@ summary+p{margin-top:10px}
 
 function render(id,page,single) {
   const {list,paths,width,height,totalX,totalY} = layout(page)
-  const href = file => single ? '#' + file.slice(0,-5) : file
+  const href = file => single ? '#' + anchor(file.slice(0,-5)) : file
   const arrow = 'arrow.' + id
   const lines = paths.map(p => `<path d="${p.d}" fill="none" stroke="#79828f" stroke-width="1.6" marker-end="url(#${arrow})"/>`)
   const labels = paths.filter(p=>p.label).map(p=>`<rect x="${p.x}" y="${p.y-8}" width="${p.w}" height="16" rx="4" fill="#f1f5fa"/>
@@ -166,12 +176,12 @@ function render(id,page,single) {
       const body = [n.sub,...(n.note ?? [])].map(t => `<p>${escape(t)}</p>`).join('')
       notes.push(single ?
         `<details open id="${note}"><summary>${escape(n.label)}</summary>${body}</details>` :
-        `<aside id="${note}"><a href="#${id}">← 关闭说明</a><h2>${escape(n.label)}</h2>${body}</aside>`)
+        `<aside id="${note}"><a href="#${anchor(id)}">← 关闭说明</a><h2>${escape(n.label)}</h2>${body}</aside>`)
     }
     return `<a class="card" href="${n.page ? href(n.page) : '#'+note}" style="left:${n.x}px;top:${n.y}px;width:${width}px;height:${height}px;--tone:${tones[n.tone ?? 'accent']}">
 <strong>${escape(n.label)}</strong><small>${escape(n.sub)}</small><em>${n.page ? '进入 →' : '说明'}</em></a>`
   })
-  return `<section id="${id}">
+  return `<section id="${anchor(id)}">
 ${page.crumb ? `<nav><a href="${href(page.crumb.href)}">← ${escape(page.crumb.text)}</a></nav>` : ''}
 <h1>${escape(page.title)}</h1><p>${escape(page.sub ?? '')}</p>
 <div class="scroll"><div class="chart" style="width:${totalX}px;height:${totalY}px">
@@ -194,12 +204,14 @@ function main() {
   const dist = join(dir,'dist')
   const files = new Map()
   const html = (title,content) => `${marker}<meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title><style>${style}</style></head><body>${content}</body></html>\n`
+  const first = pages.has('overview') ? 'overview' : pages.keys().next().value
+  const models = prepare(pages,layout)
   const sections = []
   for (const [id,page] of pages) {
-    files.set(id+'.html', html(page.title,render(id,page,false)))
+    files.set(id+'.html', html(page.title,interactive(models,id,render(id,page,false),false)))
     sections.push(render(id,page,true))
   }
-  files.set('all.html',html(pages.values().next().value.title,sections.join('\n')))
+  files.set('all.html',html(pages.get(first).title,interactive(models,first,sections.join('\n'),true)))
   if (!lstatSync(dist,{throwIfNoEntry:false})) mkdirSync(dist)
   check(lstatSync(dist).isDirectory(), 'dist 必须是普通目录')
   for (const file of files.keys()) {
